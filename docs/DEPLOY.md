@@ -389,7 +389,7 @@ unable to authenticate until the leaf catches up.
 > reverted, or `master` is redeployed — accepted deliberately, and
 > `smoke-oidc-login-dev` fails the deployment that does it.
 >
-> **Operator step, once — tracked as [#367](https://bored.desync.link/boards/v-notes?card=367), sequenced after #274 deploys.**
+> **Operator step, once — tracked as [#367](https://bored.desync.link/boards/sovereign-notes?card=367), sequenced after #274 deploys.**
 > The pre-split blueprint instance is still registered in Authentik under
 > `instance_name: sovereign-notes`, holding the *combined* pre-split content. Authentik
 > re-applies registered instances on its own schedule, so **until it is deleted the
@@ -405,7 +405,7 @@ unable to authenticate until the leaf catches up.
 > still live and still reasserted** until the `sovereign-notes` instance is deleted.
 > Deleting that instance is what removes them, and it must be deleted *before*
 > the objects themselves or a re-apply resurrects them. Tracked as Part B of
-> [#392](https://bored.desync.link/boards/v-notes?card=392); #388 recreates them
+> [#392](https://bored.desync.link/boards/sovereign-notes?card=392); #388 recreates them
 > from a fresh `blueprint-prod.yaml`.
 
 <a id="aliases-not-copies"></a>

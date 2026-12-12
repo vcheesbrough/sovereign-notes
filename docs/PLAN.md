@@ -2,7 +2,7 @@
 
 **Repository:** [vcheesbrough/sovereign-notes](https://github.com/vcheesbrough/sovereign-notes) · local checkout `/home/vincent/dev/sovereign-notes`
 
-**Task queue:** [sovereign-notes Kanban board](https://bored.desync.link/boards/v-notes) on bored — agents pick up cards per [`AGENTS.md`](../AGENTS.md) §1. The board is authoritative for current state, card order, and session context. This plan is the **product/architectural spec** source of truth; cards track execution.
+**Task queue:** [sovereign-notes Kanban board](https://bored.desync.link/boards/sovereign-notes) on bored — agents pick up cards per [`AGENTS.md`](../AGENTS.md) §1. The board is authoritative for current state, card order, and session context. This plan is the **product/architectural spec** source of truth; cards track execution.
 
 **Overview:** Greenfield **Sovereign Notes** (slug `sovereign-notes`): **flat ink-only pages**; **MVP: owner-only, ink capture/sync/search**; **native Kotlin Android** (local-first: works the same online and offline, #159); **SPA same freshness as Android**; **LAN or mesh only**, **no split DNS**; **two deployments (dev + prod)** on **mini** via Traefik—**prod `sovereign-notes.desync.link`**, **dev `sovereign-notes-dev.desync.link`**; **single hardcoded pen**; **English-only HWR**; Authentik on private network.
 
@@ -20,7 +20,7 @@
 | 6b | *(offline capture)* | **#159** | Android offline mode and zero-loss reconciliation |
 | 7 | **Find ink** | **#151** | HWR worker and handwriting search |
 
-Post-MVP backlog and full card map: [sovereign-notes board](https://bored.desync.link/boards/v-notes).
+Post-MVP backlog and full card map: [sovereign-notes board](https://bored.desync.link/boards/sovereign-notes).
 
 ## Decisions made
 
@@ -464,7 +464,7 @@ These constrain **behaviour and domain shape**; **v1 wire protocol is decided** 
 
 ## Later horizons (explicitly backlog / speculative)
 
-Kanban cards exist for most items below — see the [sovereign-notes board](https://bored.desync.link/boards/v-notes) post-MVP backlog. Spec detail deferred until a card is picked up.
+Kanban cards exist for most items below — see the [sovereign-notes board](https://bored.desync.link/boards/sovereign-notes) post-MVP backlog. Spec detail deferred until a card is picked up.
 
 - **Document ingestion & annotation:** Attach **PDF + raster images**, **placed underlays**, tile compositor, **dual-source search**, and rendered PDF/image output — card **#157**.
 - **Public / split-horizon access:** Expose the stack on the **open Internet** beyond LAN/mesh — card **#161**.

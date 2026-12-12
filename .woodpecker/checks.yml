@@ -104,8 +104,8 @@ steps:
       # plugin step that nothing waits on.
       - ./scripts/test-code-vitals-workflow.sh
       # The rename guard (#658): the old product name in no path and no file,
-      # outside the legacy database import and the bored board's slug. Here for
-      # the git this step already installs.
+      # outside the legacy database import. Here for the git this step already
+      # installs.
       - ./scripts/test-no-old-name.sh
 
   # scripts/smoke-oidc-login.sh is the post-deploy gate #372 was missing, and it

@@ -6,7 +6,7 @@ Self-hosted ink note capture and sync: native Android stylus authoring, owner-on
 
 ## Status
 
-**Iteration 2 (#146) merged** — `master` at **`0.2.0`**. MVP authentication: Authentik OIDC for **SPA** (cookie session), **Android** (PKCE + Keystore), and **API** (`GET /api/me`). Next: **#147** owner page library. **Task queue:** [sovereign-notes Kanban board](https://bored.desync.link/boards/v-notes).
+**Iteration 2 (#146) merged** — `master` at **`0.2.0`**. MVP authentication: Authentik OIDC for **SPA** (cookie session), **Android** (PKCE + Keystore), and **API** (`GET /api/me`). Next: **#147** owner page library. **Task queue:** [sovereign-notes Kanban board](https://bored.desync.link/boards/sovereign-notes).
 
 ## Quick start
 
