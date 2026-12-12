@@ -28,7 +28,8 @@ offences() {
 
 # The guard is only worth having if it fails when it should. Prove it on a
 # throwaway repository: every spelling is caught, in content and in a path, and
-# the allowlist entry hides nothing beyond itself, and a board URL on the old slug is no longer allowed.
+# the allowlist entry hides nothing beyond itself. A board URL on the old
+# slug is flagged like any other line.
 self_test() {
   local work failures=0 hyphen under joined
   work="$(mktemp -d)"
