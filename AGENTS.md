@@ -26,7 +26,7 @@ treat that document as the spec source of truth. **Repository overview** is in
 | **Trunk** | `master` |
 | **Layout** | **Monorepo** (server, SPA, Android, deploy, schemas — when scaffolded) |
 | **License** | **PolyForm Noncommercial 1.0.0** — see [`LICENSE`](LICENSE), [`LICENSE-TIER.md`](LICENSE-TIER.md) |
-| **Kanban board** | **[v-notes](https://bored.desync.link/boards/v-notes)** (not the bored product board) |
+| **Kanban board** | **[sovereign-notes](https://bored.desync.link/boards/sovereign-notes)** (not the bored product board) |
 | **Phase** | **Minimal bootstrap done** — planning locked; **#145** lands the monorepo scaffold + push CI |
 
 **Stack summary:** Rust (Axum) server, PostgreSQL, Leptos/Trunk SPA, native
