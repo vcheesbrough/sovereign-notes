@@ -827,6 +827,23 @@ the server is not started and the deploy step prints the step's log.
 database at all. `SELECT * FROM legacy_import` (SQL console) shows when the
 import ran and the per-table counts.
 
+**The import happens once, so the two databases diverge from then on.**
+`migrate` never looks at the old database again, and nothing warns:
+
+- The old stack keeps running on the old hostname after the cutover unless it
+  is stopped. Anything written there is never imported.
+- After a **rollback** the old stack takes writes again. Redeploying the
+  renamed build then logs "already imported", exits 0, and the server starts on
+  the snapshot from the first import: the rollback window's writes are missing
+  from it, and anything written under the new name before the rollback was
+  never in the old database.
+
+To cut over again from the old database's current state, remove the import
+first: stop the new stack and delete its volume (`DB_VOLUME`), then deploy. The
+next `migrate` finds an empty database and imports afresh. That discards
+whatever was written under the new name, so do it only when the old database is
+the one to keep. `migrate` does not detect a stale import itself.
+
 **Credentials.** `migrate` gets the new database's coordinates from
 sovereign-config like the server, and the old database's password as a compose
 secret **file**, from the leaf `LEGACY_POSTGRES_PASSWORD` in
@@ -837,7 +854,9 @@ secret **file**, from the leaf `LEGACY_POSTGRES_PASSWORD` in
 **Writes during the cutover.** The copy is a snapshot. Anything written to the
 old database after it is not copied, and `migrate` warns when it sees other
 sessions there. For a copy that loses nothing, stop the old *app* container
-(not its Postgres) before deploying; rolling back starts it again.
+(not its Postgres) before deploying; rolling back starts it again. The deploy
+step prints the `migrate` log on success as well as on failure: the per-table
+counts and that warning are in it.
 
 **The pgweb role.** `20260920140000_pgweb_readonly_role.sql` now creates the
 role under its new name. That file was edited after it shipped, which is safe

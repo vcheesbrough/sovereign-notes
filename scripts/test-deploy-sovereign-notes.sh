@@ -38,6 +38,10 @@ if [ "$1" = "compose" ] && [ "$2" = "config" ] && [ -n "$REAL_DOCKER" ]; then
 fi
 # Record the invocation, plus the compose-facing values the script computes.
 echo "$*" >> "$DOCKER_CALLS"
+# #658: a failed `migrate` fails the first `up` (the server depends on it).
+if [ "$1" = "compose" ] && [ "$2" = "up" ] && [ -n "${STUB_UP_FAILS:-}" ]; then
+  exit 1
+fi
 if [ "$1" = "compose" ] && [ "$2" = "up" ]; then
   echo "metrics scrape=$SOVEREIGN_NOTES_METRICS_SCRAPE port=$SOVEREIGN_NOTES_METRICS_PORT" >> "$DOCKER_CALLS"
   echo "tag=$SOVEREIGN_NOTES_IMAGE_TAG version=$APP_VERSION" >> "$DOCKER_CALLS"
@@ -395,6 +399,37 @@ assert_succeeds "the overlay with the legacy password" \
   "$LEGACY_FILES; export LEGACY_POSTGRES_PASSWORD=legacy-pw-value"
 # Every base case above ran without the overlay and without the password: an
 # environment that never had the old name must not need it.
+
+# A failed import fails `up`: the deploy stops there, shows the step's log, and
+# never reaches the recreate that would start the server.
+assert_not_recorded() {
+  local desc="$1" unexpected="$2"
+  if grep -qF -- "$unexpected" "$CALLS"; then
+    fail "$desc: '$unexpected' among docker calls: $(tr '\n' '; ' < "$CALLS")"
+  else
+    pass "$desc"
+  fi
+}
+assert_gate_fails "a failed migrate fails the deploy" \
+  "$LEGACY_FILES; export LEGACY_POSTGRES_PASSWORD=legacy-pw-value STUB_UP_FAILS=1" \
+  "last 50 log lines from migrate"
+assert_recorded "a failed migrate's log is requested" "compose logs --no-color --tail 50 migrate"
+assert_not_recorded "the server is not recreated after a failed migrate" "--force-recreate"
+rc=$(run_deploy "export STUB_UP_FAILS=1")
+if [ "$rc" -ne 0 ]; then
+  pass "a failed up without the overlay fails the deploy too"
+else
+  fail "a failed up without the overlay: expected non-zero exit, got 0"
+fi
+assert_not_recorded "no migrate log is requested without the overlay" "logs --no-color --tail 50 migrate"
+assert_not_recorded "nothing is recreated after a failed up" "--force-recreate"
+# A green deploy shows the step's log as well: the row counts and the
+# other-sessions warning are only there.
+assert_succeeds "the overlay with the legacy password (log shown)" \
+  "$LEGACY_FILES; export LEGACY_POSTGRES_PASSWORD=legacy-pw-value"
+assert_recorded "a successful migrate's log is requested" "compose logs --no-color --tail 50 migrate"
+assert_succeeds "a deploy without the overlay" "true"
+assert_not_recorded "no migrate log is requested on a deploy without the overlay" "tail 50 migrate"
 
 # The contract the overlay has to keep (agent-shared `migrations`).
 if grep -q 'restart: "no"' "$LEGACY_OVERLAY" \

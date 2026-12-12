@@ -237,6 +237,12 @@ def check(docs, raws):
        == (steps.get("deploy-dev", {}).get("environment") or {}).get("SOVEREIGN_NOTES_HOST"),
        "smoke-android-live-dev smokes the host deploy-dev deploys")
     ok(not secrets(android), "smoke-android-live-dev holds no secret (it signs nobody in)")
+    # #658: dev's database is imported by the `migrate` step, which exists only
+    # in this overlay. Without it the deploy is green on an empty database.
+    # Remove this with the overlay, once the pre-rename stack is gone.
+    compose_files = str((steps.get("deploy-dev", {}).get("environment") or {}).get("COMPOSE_FILE", "")).split(":")
+    ok("deploy/docker-compose.legacy-db.yml" in compose_files,
+       "deploy-dev's COMPOSE_FILE lists the legacy database import overlay")
     build_android = docs[".woodpecker/android.yml"]["steps"].get("build-android", {})
     ok(android.get("image") and android.get("image") == build_android.get("image"),
        "smoke-android-live-dev uses the docker CLI image the android workflow builds with")

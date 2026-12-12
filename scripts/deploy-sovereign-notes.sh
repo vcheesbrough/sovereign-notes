@@ -299,6 +299,13 @@ if ! docker compose up -d --remove-orphans; then
   fi
   exit 1
 fi
+# On success too: the step's log is where the per-table row counts are, and
+# where it warns that the old database had other sessions during the snapshot
+# (writes it may have missed). A green deploy must show both.
+if [ "$LEGACY_IMPORT" = "1" ]; then
+  echo "--- migrate log ---"
+  docker compose logs --no-color --tail 50 migrate 2>&1 || true
+fi
 
 # The server snapshots sovereign-config once at startup, and that config lives
 # *outside* the compose model — so changing a leaf, or rotating the access URL,

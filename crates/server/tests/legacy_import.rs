@@ -266,3 +266,205 @@ async fn a_legacy_migration_this_build_does_not_embed_is_refused(
         "nothing is applied before the legacy versions are known to be reproducible"
     );
 }
+
+// ---------------------------------------------------------------------------
+// The remaining refusals: each changes nothing in the destination.
+// ---------------------------------------------------------------------------
+
+/// No marker row, and no copied rows in any table the destination has.
+async fn assert_nothing_was_imported(destination: &PgConnectOptions) {
+    assert!(rows(destination, MARKER_TABLE).await.is_empty());
+    for table in ["pages", "stroke_batches"] {
+        if table_exists(destination, table).await {
+            assert!(rows(destination, table).await.is_empty(), "{table}");
+        }
+    }
+}
+
+async fn execute(options: &PgConnectOptions, sql: &'static str) {
+    let mut connection = PgConnection::connect_with(options).await.expect("connect");
+    sqlx::query(sql)
+        .execute(&mut connection)
+        .await
+        .expect("statement");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_legacy_sequence_is_refused(_pool: PgPoolOptions, destination: PgConnectOptions) {
+    let legacy = legacy_database(&destination, &migrator()).await;
+    seed(&legacy).await;
+    execute(&legacy, "CREATE SEQUENCE page_numbers").await;
+    let mut connection = PgConnection::connect_with(&destination)
+        .await
+        .expect("connect to the destination");
+
+    let error = import_legacy(&mut connection, &legacy, &migrator())
+        .await
+        .expect_err("sequence state would be lost");
+
+    assert!(error.to_string().contains("page_numbers"), "{error}");
+    assert_nothing_was_imported(&destination).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_failed_legacy_migration_is_refused(_pool: PgPoolOptions, destination: PgConnectOptions) {
+    let legacy = legacy_database(&destination, &migrator()).await;
+    seed(&legacy).await;
+    execute(
+        &legacy,
+        "UPDATE _sqlx_migrations SET success = FALSE
+         WHERE version = (SELECT max(version) FROM _sqlx_migrations)",
+    )
+    .await;
+    let mut connection = PgConnection::connect_with(&destination)
+        .await
+        .expect("connect to the destination");
+
+    let error = import_legacy(&mut connection, &legacy, &migrator())
+        .await
+        .expect_err("a half-migrated schema is not copied");
+
+    assert!(
+        error.to_string().contains(&newest_version().to_string()),
+        "{error}"
+    );
+    assert!(error.to_string().contains("recorded as failed"), "{error}");
+    assert_nothing_was_imported(&destination).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_legacy_table_the_new_schema_lacks_is_refused(
+    _pool: PgPoolOptions,
+    destination: PgConnectOptions,
+) {
+    let legacy = legacy_database(&destination, &migrator()).await;
+    seed(&legacy).await;
+    // Sorts before `pages`, so the refusal comes before any table is copied;
+    // the seeded tables prove the transaction left nothing either way.
+    execute(&legacy, "CREATE TABLE hand_made (id TEXT PRIMARY KEY)").await;
+    let mut connection = PgConnection::connect_with(&destination)
+        .await
+        .expect("connect to the destination");
+
+    let error = import_legacy(&mut connection, &legacy, &migrator())
+        .await
+        .expect_err("a table with nowhere to go is not dropped silently");
+
+    assert!(error.to_string().contains("`hand_made`"), "{error}");
+    assert_nothing_was_imported(&destination).await;
+}
+
+// ---------------------------------------------------------------------------
+// `migrate::run`: what the `migrate` subcommand executes.
+// ---------------------------------------------------------------------------
+
+/// The destination as the server's own config group describes it. The
+/// password is not readable back from `PgConnectOptions`, so it comes from the
+/// `DATABASE_URL` the harness connected with.
+fn database_config(destination: &PgConnectOptions) -> server::config::DatabaseConfig {
+    let url = url::Url::parse(&std::env::var("DATABASE_URL").expect("DATABASE_URL"))
+        .expect("DATABASE_URL is a URL");
+    server::config::DatabaseConfig {
+        host: destination.get_host().to_string(),
+        port: destination.get_port(),
+        name: destination
+            .get_database()
+            .expect("the test database has a name")
+            .to_string(),
+        user: destination.get_username().to_string(),
+        password: url
+            .password()
+            .expect("DATABASE_URL has a password")
+            .to_string(),
+    }
+}
+
+/// A legacy database described the way the overlay supplies it: coordinates
+/// plus a password *file*, written as a secret mount is, newline and all.
+fn legacy_config(
+    legacy: &PgConnectOptions,
+    database: &server::config::DatabaseConfig,
+) -> server::config::LegacyDatabase {
+    let password_file =
+        std::env::temp_dir().join(format!("legacy-password-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::write(&password_file, format!("{}\n", database.password)).expect("password file");
+    server::config::LegacyDatabase {
+        host: legacy.get_host().to_string(),
+        port: legacy.get_port(),
+        name: legacy
+            .get_database()
+            .expect("the legacy database has a name")
+            .to_string(),
+        user: legacy.get_username().to_string(),
+        password_file,
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn run_imports_from_the_configured_legacy_database_then_applies_the_schema(
+    _pool: PgPoolOptions,
+    destination: PgConnectOptions,
+) {
+    let legacy = legacy_database(&destination, &all_but_newest()).await;
+    seed(&legacy).await;
+    let legacy_pages = rows(&legacy, "pages").await;
+    let database = database_config(&destination);
+    let legacy_source = legacy_config(&legacy, &database);
+
+    server::migrate::run(&database, Some(&legacy_source))
+        .await
+        .expect("migrate succeeds");
+
+    // Imported, and then migrated past where the legacy database was.
+    assert_eq!(rows(&destination, "pages").await, legacy_pages);
+    assert_eq!(rows(&destination, "stroke_batches").await.len(), 3);
+    assert_eq!(rows(&destination, MARKER_TABLE).await.len(), 1);
+    assert!(applied(&destination).await.contains(&newest_version()));
+
+    // Every deploy runs it again: nothing is copied twice.
+    server::migrate::run(&database, Some(&legacy_source))
+        .await
+        .expect("a second migrate succeeds");
+    assert_eq!(rows(&destination, "pages").await, legacy_pages);
+
+    std::fs::remove_file(&legacy_source.password_file).expect("remove the password file");
+}
+
+#[sqlx::test(migrations = false)]
+async fn run_without_a_legacy_database_only_applies_the_schema(
+    _pool: PgPoolOptions,
+    destination: PgConnectOptions,
+) {
+    server::migrate::run(&database_config(&destination), None)
+        .await
+        .expect("migrate succeeds");
+
+    assert!(applied(&destination).await.contains(&newest_version()));
+    assert!(rows(&destination, "pages").await.is_empty());
+    assert!(
+        !table_exists(&destination, MARKER_TABLE).await,
+        "an environment that never had the old name gets no import marker"
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn run_names_an_unreadable_password_file_and_changes_nothing(
+    _pool: PgPoolOptions,
+    destination: PgConnectOptions,
+) {
+    let legacy = legacy_database(&destination, &migrator()).await;
+    let database = database_config(&destination);
+    let mut legacy_source = legacy_config(&legacy, &database);
+    std::fs::remove_file(&legacy_source.password_file).expect("remove the password file");
+    legacy_source.password_file.set_extension("missing");
+
+    let error = server::migrate::run(&database, Some(&legacy_source))
+        .await
+        .expect_err("no password, no import");
+
+    assert!(error.to_string().contains("password-file"), "{error}");
+    assert!(
+        !table_exists(&destination, "pages").await,
+        "the schema step does not run after a failed import"
+    );
+}
