@@ -5,10 +5,12 @@ import link.desync.sovereignnotes.api.version.ApiConnection
 import link.desync.sovereignnotes.api.version.VersionedTransport
 import link.desync.sovereignnotes.api.version.isVersionNotServed
 import link.desync.sovereignnotes.net.HttpClients
+import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import okio.Buffer
 import okio.GzipSink
 import okio.buffer
@@ -29,6 +31,10 @@ private const val HTTP_NOT_FOUND = 404
 private const val ERROR_BODY_PEEK_BYTES = 1024L
 private const val LOG_TAG = "SovereignNotesTelemetry"
 
+// The device's clock, stated on every export so the ingest can move this
+// request's timestamps onto its own (otlp-collector-oidc #698).
+internal const val CLIENT_TIME_HEADER = "x-client-time"
+
 // The network side of client telemetry (#439):
 //
 // - `GET {serverBaseUrl}/api/v10/telemetry/config` — where to send. The only
@@ -47,6 +53,14 @@ private const val LOG_TAG = "SovereignNotesTelemetry"
 // sign the user out — so an expired token means "not ready": items stay queued
 // until the app has a fresh one.
 //
+// Every export states the device's clock in `x-client-time` (Unix nanoseconds,
+// decimal; otlp-collector-oidc #698), which the ingest uses to shift the
+// request's span and log timestamps onto its own clock: a phone can be minutes
+// off, and one more than 48 h behind would otherwise have every span dropped.
+// It is stamped by a network interceptor, so it is read afresh on each attempt
+// — the runtime's retries and OkHttp's own silent ones alike — and a retry
+// never states a time the device has since left behind.
+//
 // Bodies are gzipped (`Content-Encoding: gzip`) to cut radio time: OTLP/JSON
 // repeats every key and compresses about 10:1, and the ingest caps the
 // *decompressed* size.
@@ -60,6 +74,8 @@ internal class OtlpHttpTransport(
     // treated as unexpired, as the app's own refresh check does.
     private val accessTokenExpiry: () -> Long? = { null },
     private val nowEpochSeconds: () -> Long = { System.currentTimeMillis() / MILLIS_PER_SECOND },
+    // The device's wall clock in Unix nanoseconds, as spans are stamped with it.
+    clientTimeUnixNanos: () -> Long = ::nowUnixNanos,
     private val http: OkHttpClient =
         HttpClients.build {
             callTimeout(EXPORT_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -73,6 +89,13 @@ internal class OtlpHttpTransport(
     // about telemetry's own setup, queued behind the thing it reports.
     private val connection = ApiConnection(http, configServer, log = { message -> Log.w(LOG_TAG, message) })
     private val json = "application/json".toMediaType()
+
+    // Exports only: the config fetch is the app's own API, not the ingest.
+    private val exportHttp =
+        http
+            .newBuilder()
+            .addNetworkInterceptor(ClientTimeInterceptor(clientTimeUnixNanos))
+            .build()
 
     override fun isReady(): Boolean = usableToken() != null
 
@@ -135,7 +158,7 @@ internal class OtlpHttpTransport(
                 .post(gzip(body).toRequestBody(json))
                 .build()
         return try {
-            http.newCall(request).execute().use { response ->
+            exportHttp.newCall(request).execute().use { response ->
                 ExportOutcome.fromResponse(response.code, response.header("Retry-After"))
             }
         } catch (_: IOException) {
@@ -155,6 +178,20 @@ internal class OtlpHttpTransport(
     private companion object {
         const val MILLIS_PER_SECOND = 1000L
     }
+}
+
+// Stamps `x-client-time` on each network attempt, replacing any earlier value.
+internal class ClientTimeInterceptor(
+    private val clientTimeUnixNanos: () -> Long,
+) : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response =
+        chain.proceed(
+            chain
+                .request()
+                .newBuilder()
+                .header(CLIENT_TIME_HEADER, clientTimeUnixNanos().toString())
+                .build(),
+        )
 }
 
 // The config route's `200` body. Android uses the endpoint only: it holds its

@@ -363,7 +363,7 @@ services:
     # Pinned by tag and digest: the image is unproven, and every behaviour the
     # spec asserts is a fact about exactly this build (#439). Same pin as
     # deploy/docker-compose.yml; bump them together.
-    image: ghcr.io/vcheesbrough/otlp-collector-oidc:0.13.0@sha256:2db8a527da487c9091b74ee3a537785153b26f914e9e6f3ca2f1684793f02666
+    image: ghcr.io/vcheesbrough/otlp-collector-oidc:0.20.0@sha256:0026e4ee7e08e345a92e859fac264e8044d3eaf2ec3f4a0224587bf455fca233
     environment:
       OIDC_ISSUER_URL: http://mock-oidc:8080/default
       OIDC_AUDIENCE: sovereign-notes-test

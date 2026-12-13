@@ -267,7 +267,7 @@ services:
   # telemetry must never fail a deploy of the product. Its own HEALTHCHECK says
   # the process works, nothing about the provider or the upstream.
   otlp-collector-oidc:
-    image: ghcr.io/vcheesbrough/otlp-collector-oidc:0.13.0@sha256:2db8a527da487c9091b74ee3a537785153b26f914e9e6f3ca2f1684793f02666
+    image: ghcr.io/vcheesbrough/otlp-collector-oidc:0.20.0@sha256:0026e4ee7e08e345a92e859fac264e8044d3eaf2ec3f4a0224587bf455fca233
     # Per environment, like the app's: `proxy-backend` is shared by every
     # environment on the host, and a bare service name would resolve to all of
     # them once a second one exists (#388).

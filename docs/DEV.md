@@ -318,6 +318,17 @@ arrives, and what the ingest refuses.
   the token. Nothing is pushed into the telemetry queue about the queue.
 - **Page hide:** a `fetch(…, { keepalive: true })` with the bearer, within
   keepalive's 64 KiB budget (a beacon cannot carry an `Authorization` header).
+- **The device's clock (#699):** every export carries `x-client-time`, the
+  device's wall clock as Unix nanoseconds, set on each attempt (SPA: as each
+  `fetch` starts, from `Date.now`; Android: by a network interceptor on the
+  exporter's client). The ingest moves the request's timestamps onto its own
+  clock by it, so spans are stamped with the device's clock as before and
+  nothing on the client estimates an offset. A corrected item carries
+  `clock.offset_ms` in Tempo and `clock_offset_ms` in Loki; one without it was
+  sent with no usable header, or from a device more than 168 h off. The SPA's
+  export is same-origin in a deployment, so the header costs no CORS
+  preflight; in the local and e2e stacks (cross-origin) the ingest's CORS
+  config allows it.
 
 #### Android client telemetry (#406, #439)
 

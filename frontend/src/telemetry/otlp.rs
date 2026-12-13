@@ -90,6 +90,14 @@ pub(crate) fn traceparent(trace_id: TraceId, span_id: SpanId) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct UnixNanos(pub(crate) u64);
 
+impl UnixNanos {
+    /// From a wall clock in milliseconds, as `Date::now` gives it. The browser
+    /// offers nothing finer, so the nanosecond digits are zeros.
+    pub(crate) fn from_millis(millis: f64) -> Self {
+        Self((millis as u64).saturating_mul(1_000_000))
+    }
+}
+
 impl Serialize for UnixNanos {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(&self.0)
@@ -319,6 +327,24 @@ fn resource(service_version: &str) -> serde_json::Value {
 }
 
 const SCOPE_NAME: &str = "sovereign-notes-spa";
+
+/// The request header in which an export states the client's clock, as Unix
+/// nanoseconds in decimal (otlp-collector-oidc #698). The ingest shifts every
+/// span and log timestamp in the request by its own receive time less this, so
+/// a browser whose clock is minutes off still nests its spans around the
+/// server's, and one more than 48 h behind is not dropped as too old.
+pub(crate) const CLIENT_TIME_HEADER: &str = "x-client-time";
+
+/// The headers of one export request. Built for each attempt, never stored
+/// with a batch kept for retry: `now` is the clock when this request starts,
+/// so a retry states the time it is sent at, not the first attempt's.
+pub(crate) fn export_headers(token: &str, now: UnixNanos) -> [(&'static str, String); 3] {
+    [
+        ("content-type", "application/json".to_owned()),
+        ("authorization", format!("Bearer {token}")),
+        (CLIENT_TIME_HEADER, now.0.to_string()),
+    ]
+}
 
 /// An `ExportTraceServiceRequest` body, from build `service_version`.
 pub(crate) fn traces_request(spans: &[Span], service_version: &str) -> String {

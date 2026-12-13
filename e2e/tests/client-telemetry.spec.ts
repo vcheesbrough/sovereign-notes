@@ -16,7 +16,8 @@ import * as zlib from 'node:zlib';
  * behaviours Sovereign Notes relies on is asserted here against the pinned tag rather
  * than taken from its docs: the refusals and their reasons, identity stamping
  * over a forged payload, the environment and path marker, the bounds on
- * `service.name` and timestamps, client metrics dropped, the decompressed body
+ * `service.name` and timestamps, the correction of a client's clock from its
+ * `x-client-time` header (#699), client metrics dropped, the decompressed body
  * cap, and the self-metrics the dashboard charts. A gap found here is fixed
  * upstream and re-pinned, never worked around in Sovereign Notes.
  *
@@ -72,8 +73,10 @@ function traceBody(opts: {
   resource: KV[];
   attributes?: KV[];
   startMs?: number;
+  endMs?: number;
 }) {
   const start = opts.startMs ?? Date.now();
+  const end = opts.endMs ?? start + 1;
   return {
     resourceSpans: [
       {
@@ -88,7 +91,7 @@ function traceBody(opts: {
                 name: opts.name,
                 kind: 1,
                 startTimeUnixNano: nanos(start),
-                endTimeUnixNano: nanos(start + 1),
+                endTimeUnixNano: nanos(end),
                 attributes: opts.attributes ?? [],
               },
             ],
@@ -105,6 +108,7 @@ function logBody(opts: {
   spanId: string;
   resource: KV[];
   attributes?: KV[];
+  timeMs?: number;
 }) {
   return {
     resourceLogs: [
@@ -115,7 +119,7 @@ function logBody(opts: {
             scope: { name: 'e2e' },
             logRecords: [
               {
-                timeUnixNano: nowNanos(),
+                timeUnixNano: nanos(opts.timeMs ?? Date.now()),
                 severityNumber: 13,
                 severityText: 'WARN',
                 body: { stringValue: opts.body },
@@ -542,6 +546,131 @@ test.describe('otlp-collector-oidc (pinned) as Sovereign Notes deploys it', () =
     expect(after.get('otelcol_processor_filter_spans_filtered')).toBeGreaterThan(0);
   });
 
+  /**
+   * #699: a device's clock is its own. A client states it on every export as
+   * `x-client-time` (Unix nanoseconds) and the ingest moves the request's
+   * timestamps onto its clock, so a span still encloses the server work it
+   * caused. Here a simulated client 10 minutes slow, then 10 minutes fast,
+   * opens a span, makes a real API call under it, and exports by its own
+   * clock: uncorrected, its span would sit 10 minutes away from the server's.
+   */
+  for (const [direction, sign] of [
+    ['slow', -1],
+    ['fast', +1],
+  ] as const) {
+    test(`a client clock 10 minutes ${direction} lands around the server span it caused`, async ({ request }) => {
+      test.setTimeout(90_000);
+      const skewMs = sign * 10 * 60 * 1000;
+      const device = () => Date.now() + skewMs;
+      const traceId = hex(16);
+      const spanId = hex(8);
+      const marker = `skewed-${direction}-${hex(4)}`;
+      const pause = () => new Promise((resolve) => setTimeout(resolve, 250));
+
+      // The pauses keep the one-way estimate's few milliseconds of transit,
+      // which shift the corrected span late, well inside the margin.
+      const startMs = device();
+      await pause();
+      const call = await request.get('/api/v10/meta', {
+        headers: { traceparent: `00-${traceId}-${spanId}-01` },
+      });
+      expect(call.ok()).toBe(true);
+      await pause();
+      const endMs = device();
+
+      const resource = [kv('service.name', 'sovereign-notes-android')];
+      const traces = await ingest(
+        'traces',
+        traceBody({ name: marker, traceId, spanId, resource, startMs, endMs }),
+        suiteToken,
+        { 'x-client-time': nanos(device()) },
+      );
+      expect(traces.status()).toBe(200);
+      const logs = await ingest(
+        'logs',
+        logBody({ body: marker, traceId, spanId, resource, timeMs: device() }),
+        suiteToken,
+        { 'x-client-time': nanos(device()) },
+      );
+      expect(logs.status()).toBe(200);
+
+      const spans = await eventually(
+        'the client span and the server spans of one trace',
+        async () => {
+          const batches = await tempoBatches(traceId);
+          const byService = (wanted: (service: string) => boolean) =>
+            batches
+              .filter((batch: any) => wanted(flattenAttributes(batch.resource?.attributes)['service.name']))
+              .flatMap((batch: any) => (batch.scopeSpans ?? []).flatMap((scope: any) => scope.spans ?? []));
+          const client = byService((service) => service === 'sovereign-notes-android');
+          const server = byService((service) => service === 'sovereign-notes');
+          return client.length === 1 && server.length > 0 ? { client: client[0], server } : null;
+        },
+        45_000,
+      );
+      const starts: bigint[] = spans.server.map((span: any) => BigInt(span.startTimeUnixNano));
+      const ends: bigint[] = spans.server.map((span: any) => BigInt(span.endTimeUnixNano));
+      const serverStart = starts.reduce((a, b) => (b < a ? b : a));
+      const serverEnd = ends.reduce((a, b) => (b > a ? b : a));
+      const clientStart = BigInt(spans.client.startTimeUnixNano);
+      const clientEnd = BigInt(spans.client.endTimeUnixNano);
+      expect(clientStart <= serverStart, `client span starts (${clientStart}) before the server's (${serverStart})`).toBe(true);
+      expect(clientEnd >= serverEnd, `client span ends (${clientEnd}) after the server's (${serverEnd})`).toBe(true);
+      // The duration the device measured is kept exactly: one offset per request.
+      expect(clientEnd - clientStart).toBe(BigInt(endMs - startMs) * 1_000_000n);
+
+      // The shift, recorded by the ingest: positive when the device was behind.
+      // A one-way estimate includes the export's transit, so it is never less
+      // than the true offset and only a little more.
+      const offset = Number(flattenAttributes(spans.client.attributes)['clock.offset_ms']);
+      expect(offset, 'clock.offset_ms on the span').toBeGreaterThanOrEqual(-skewMs);
+      expect(offset, 'clock.offset_ms on the span').toBeLessThan(-skewMs + 5_000);
+
+      // The log record too — the window below is the last 15 minutes, which a
+      // record stamped 10 minutes fast would only reach once corrected.
+      const streams = await lokiStreams(
+        `{service_name="sovereign-notes-android", deployment_environment="${EXPECTED_ENV}"}`,
+        (line) => line.includes(marker),
+      );
+      const logOffset = Number(streams[0].stream.clock_offset_ms);
+      expect(logOffset, 'clock.offset_ms on the log record').toBeGreaterThanOrEqual(-skewMs);
+      expect(logOffset, 'clock.offset_ms on the log record').toBeLessThan(-skewMs + 5_000);
+      const [stamp] = streams[0].values.find(([, line]) => line.includes(marker))!;
+      expect(Math.abs(Number(BigInt(stamp) / 1_000_000n) - Date.now()), 'the record sits at the ingest\'s now').toBeLessThan(60_000);
+    });
+  }
+
+  /**
+   * #699: a device more than 48 h behind used to lose every span to
+   * MAX_PAST_AGE. Stating its clock, it is corrected before that bound judges
+   * it, and kept; the same span without the header is still dropped (the
+   * `ancient` case above).
+   */
+  test('a device 72 hours behind that states its clock keeps its spans', async () => {
+    const behindMs = 72 * 3600 * 1000;
+    const traceId = hex(16);
+    const name = `behind-72h-${hex(4)}`;
+    const res = await ingest(
+      'traces',
+      traceBody({
+        name,
+        traceId,
+        spanId: hex(8),
+        resource: [kv('service.name', 'sovereign-notes-android')],
+        startMs: Date.now() - behindMs,
+      }),
+      suiteToken,
+      { 'x-client-time': nanos(Date.now() - behindMs) },
+    );
+    expect(res.status()).toBe(200);
+
+    const [batch] = await tempoBatches(traceId);
+    const span = batch.scopeSpans[0].spans[0];
+    expect(span.name).toBe(name);
+    expect(Math.abs(Number(BigInt(span.startTimeUnixNano) / 1_000_000n) - Date.now())).toBeLessThan(60_000);
+    expect(Number(flattenAttributes(span.attributes)['clock.offset_ms'])).toBeGreaterThanOrEqual(behindMs);
+  });
+
   /** A gzip bomb is refused on its *decompressed* size, before it is parsed. */
   test('caps the decompressed body with 413', async () => {
     const bomb = zlib.gzipSync(Buffer.alloc(5 * 1024 * 1024, ' '));
@@ -762,6 +891,11 @@ test.describe('the SPA in a real browser', () => {
     expect(exports[0]['authorization']).toBe(`Bearer ${process.env.AUTH_TOKEN}`);
     expect(exports[0]['cookie']).toBeUndefined();
     expect(exports[0]['content-type']).toContain('application/json');
+    // #699: the browser's clock, for the ingest to correct by — Unix
+    // nanoseconds (Date::now's milliseconds, so six trailing zeros).
+    const clientTime = exports[0]['x-client-time'];
+    expect(clientTime).toMatch(/^[1-9][0-9]*000000$/);
+    expect(Math.abs(Number(BigInt(clientTime) / 1_000_000n) - Date.now())).toBeLessThan(60_000);
   });
 
   /**
@@ -953,6 +1087,7 @@ test.describe('the SPA in a real browser', () => {
       page.on('console', (message) => console.push(message.text()));
       let configFetches = 0;
       let exports = 0;
+      const clientTimes: bigint[] = [];
       page.on('request', (req) => {
         if (req.url().endsWith('/api/v10/telemetry/config')) configFetches += 1;
       });
@@ -965,12 +1100,15 @@ test.describe('the SPA in a real browser', () => {
             headers: {
               'access-control-allow-origin': 'https://app',
               'access-control-allow-methods': 'POST',
-              'access-control-allow-headers': 'authorization,content-type',
+              'access-control-allow-headers': 'authorization,content-type,x-client-time',
             },
           });
           return;
         }
-        if (route.request().method() === 'POST') exports += 1;
+        if (route.request().method() === 'POST') {
+          exports += 1;
+          clientTimes.push(BigInt(route.request().headers()['x-client-time'] ?? '0'));
+        }
         await route.fulfill({
           status: 401,
           contentType: 'application/json',
@@ -988,6 +1126,9 @@ test.describe('the SPA in a real browser', () => {
         .toBe(true);
       expect(configFetches, 'the first fetch and exactly one refresh').toBe(2);
       expect(exports, 'one export per token').toBe(2);
+      // #699: each attempt states the time it was sent at, not the first one's.
+      expect(clientTimes[0] > 0n, 'the first export states its clock').toBe(true);
+      expect(clientTimes[1] > clientTimes[0], 'the second states a later time').toBe(true);
 
       // Stopped: nothing more, however long the page stays open.
       await page.waitForTimeout(11_000);

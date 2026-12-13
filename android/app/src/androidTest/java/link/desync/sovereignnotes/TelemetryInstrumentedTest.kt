@@ -296,6 +296,9 @@ class TelemetryInstrumentedTest {
         assertEquals("Bearer access-token", traces.headers["Authorization"])
         assertEquals("gzip", traces.headers["Content-Encoding"])
         assertTrue(traces.headers["Content-Type"].orEmpty().startsWith("application/json"))
+        // #699: the device's clock in Unix nanoseconds, for the ingest to correct by.
+        val clientTime = traces.headers["x-client-time"].orEmpty()
+        assertTrue("x-client-time is decimal: '$clientTime'", clientTime.matches(Regex("[1-9][0-9]{18}")))
         val spans =
             traces
                 .gunzippedJson()
