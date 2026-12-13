@@ -166,7 +166,21 @@ class OtlpHttpTransportTest {
                     serverBaseUrl = "http://127.0.0.1:9",
                     accessToken = { "token" },
                     clientTimeUnixNanos = { clock++ },
-                    http = OkHttpClient.Builder().followRedirects(true).build(),
+                    // The application interceptor puts a stale value on the
+                    // request, so each hop proves the stamp replaces it.
+                    http =
+                        OkHttpClient
+                            .Builder()
+                            .followRedirects(true)
+                            .addInterceptor { chain ->
+                                chain.proceed(
+                                    chain
+                                        .request()
+                                        .newBuilder()
+                                        .header(CLIENT_TIME_HEADER, "1")
+                                        .build(),
+                                )
+                            }.build(),
                 )
 
             assertEquals(
@@ -179,7 +193,8 @@ class OtlpHttpTransportTest {
             assertEquals("/v1/traces", first.target)
             assertEquals("/v1/traces-again", hop.target)
             assertEquals(listOf("5"), first.headers.values(CLIENT_TIME_HEADER))
-            // Replaced on the follow-up, not added beside the first value.
+            // Replaced on every hop, not added beside the stale value the
+            // application interceptor put there.
             assertEquals(listOf("6"), hop.headers.values(CLIENT_TIME_HEADER))
         }
     }
