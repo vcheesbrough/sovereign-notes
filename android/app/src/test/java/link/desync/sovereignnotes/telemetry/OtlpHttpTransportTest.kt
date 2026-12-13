@@ -3,7 +3,6 @@ package link.desync.sovereignnotes.telemetry
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -141,37 +140,47 @@ class OtlpHttpTransportTest {
         }
     }
 
-    // Stamped per network attempt, so one OkHttp repeats on its own (a dead
-    // pooled connection) is read afresh too, and a value already on the
-    // request is replaced rather than sent twice.
+    // Stamped by a network interceptor, so every network attempt inside one
+    // export call reads the clock afresh — not only the runtime's retries,
+    // which are separate calls. OkHttp's own follow-ups (a silent retry on a
+    // dead connection, a redirect hop) re-run network interceptors but not
+    // application ones, and never re-run `send()`. The exporter follows no
+    // redirects, so a client that does is injected to force a second hop
+    // within one `send()`: stamped once per call (in `send()`, or by an
+    // application interceptor), both hops would carry the same value.
     @Test
-    fun theInterceptorReadsTheClockPerAttemptAndReplacesAnyEarlierValue() {
+    fun everyNetworkAttemptWithinOneExportStatesItsOwnTime() {
         MockWebServer().use { ingest ->
             ingest.start()
-            ingest.enqueue(MockResponse(code = 200))
+            ingest.enqueue(
+                MockResponse
+                    .Builder()
+                    .code(307)
+                    .addHeader("Location", ingest.url("/v1/traces-again").toString())
+                    .build(),
+            )
             ingest.enqueue(MockResponse(code = 200))
             var clock = 5L
-            val http =
-                OkHttpClient
-                    .Builder()
-                    .addNetworkInterceptor(ClientTimeInterceptor { clock++ })
-                    .build()
-            repeat(2) {
-                http
-                    .newCall(
-                        Request
-                            .Builder()
-                            .url(ingest.url("/v1/traces"))
-                            .header(CLIENT_TIME_HEADER, "1")
-                            .build(),
-                    ).execute()
-                    .close()
-            }
+            val transport =
+                OtlpHttpTransport(
+                    serverBaseUrl = "http://127.0.0.1:9",
+                    accessToken = { "token" },
+                    clientTimeUnixNanos = { clock++ },
+                    http = OkHttpClient.Builder().followRedirects(true).build(),
+                )
+
+            assertEquals(
+                ExportOutcome.Accepted,
+                transport.send(ingest.url("/").toString(), Signal.Traces, "{}"),
+            )
 
             val first = ingest.takeRequest(5, TimeUnit.SECONDS)!!
-            val second = ingest.takeRequest(5, TimeUnit.SECONDS)!!
+            val hop = ingest.takeRequest(5, TimeUnit.SECONDS)!!
+            assertEquals("/v1/traces", first.target)
+            assertEquals("/v1/traces-again", hop.target)
             assertEquals(listOf("5"), first.headers.values(CLIENT_TIME_HEADER))
-            assertEquals(listOf("6"), second.headers.values(CLIENT_TIME_HEADER))
+            // Replaced on the follow-up, not added beside the first value.
+            assertEquals(listOf("6"), hop.headers.values(CLIENT_TIME_HEADER))
         }
     }
 
