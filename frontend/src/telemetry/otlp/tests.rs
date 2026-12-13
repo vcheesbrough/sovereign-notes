@@ -248,3 +248,67 @@ fn traceparent_is_version_00_and_always_sampled() {
         "00-5b8efff798038103d269b633813fc60c-eee19b7ec3c1b174-01"
     );
 }
+
+// ---------------------------------------------------------------------------
+// x-client-time (otlp-collector-oidc #698)
+// ---------------------------------------------------------------------------
+
+fn header<'a>(headers: &'a [(&'static str, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(key, _)| *key == name)
+        .map(|(_, value)| value.as_str())
+}
+
+/// The ingest reads the header as Unix nanoseconds, decimal: anything else is
+/// counted `invalid_header` and the request is left uncorrected — quietly.
+#[test]
+fn an_export_states_the_client_clock_in_decimal_unix_nanoseconds() {
+    let headers = export_headers("tok", UnixNanos::from_millis(1_758_400_000_123.0));
+    assert_eq!(
+        header(&headers, CLIENT_TIME_HEADER),
+        Some("1758400000123000000")
+    );
+    assert_eq!(CLIENT_TIME_HEADER, "x-client-time");
+    assert_eq!(header(&headers, "authorization"), Some("Bearer tok"));
+    assert_eq!(header(&headers, "content-type"), Some("application/json"));
+}
+
+/// `Date::now` is milliseconds; the spans and the header are nanoseconds. A
+/// unit slip here would put the header a factor of a million out, beyond the
+/// ingest's bound, and every request would go uncorrected.
+#[test]
+fn milliseconds_become_nanoseconds() {
+    assert_eq!(
+        UnixNanos::from_millis(1_700_000_000_000.0),
+        UnixNanos(1_700_000_000_000_000_000)
+    );
+    // A fraction of a millisecond is dropped, never rounded into the future.
+    assert_eq!(UnixNanos::from_millis(1.9), UnixNanos(1_000_000));
+    // A clock that reads nonsense saturates rather than wrapping.
+    assert_eq!(UnixNanos::from_millis(f64::MAX), UnixNanos(u64::MAX));
+}
+
+/// Built per attempt: a retry of the same batch, a moment later, states the
+/// later time, and nothing about the first attempt's header carries over.
+#[test]
+fn each_attempt_states_its_own_time() {
+    let first = export_headers("tok", UnixNanos::from_millis(1_758_400_000_000.0));
+    let retry = export_headers("tok", UnixNanos::from_millis(1_758_400_002_000.0));
+    assert_eq!(
+        header(&first, CLIENT_TIME_HEADER),
+        Some("1758400000000000000")
+    );
+    assert_eq!(
+        header(&retry, CLIENT_TIME_HEADER),
+        Some("1758400002000000000")
+    );
+    assert_eq!(
+        first
+            .iter()
+            .filter(|(key, _)| *key == CLIENT_TIME_HEADER)
+            .count(),
+        1,
+        "stated once"
+    );
+}

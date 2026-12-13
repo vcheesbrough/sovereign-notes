@@ -839,10 +839,10 @@ fn send_on_unload(url: &str, token: &str, body: String) {
 fn start_fetch(url: &str, token: &str, body: String, keepalive: bool) -> Option<js_sys::Promise> {
     let window = web_sys::window()?;
     let headers = web_sys::Headers::new().ok()?;
-    headers.set("content-type", "application/json").ok()?;
-    headers
-        .set("authorization", &format!("Bearer {token}"))
-        .ok()?;
+    // Read here, as each request starts, so every attempt states its own time.
+    for (name, value) in otlp::export_headers(token, now_unix_nanos()) {
+        headers.set(name, &value).ok()?;
+    }
     let init = web_sys::RequestInit::new();
     init.set_method("POST");
     init.set_headers(&headers);
@@ -908,8 +908,10 @@ fn random_bytes<const N: usize>() -> [u8; N] {
 /// comparable with the server's, and `performance.now()` is relative to the page
 /// load. Millisecond resolution is all `Date::now` offers — the browser clamps
 /// finer clocks for Spectre reasons anyway — so the nanosecond digits are zeros.
+/// The same clock is stated on every export (`x-client-time`), so the ingest can
+/// move these timestamps onto its own when the device's clock is off.
 fn now_unix_nanos() -> UnixNanos {
-    UnixNanos((js_sys::Date::now() as u64).saturating_mul(1_000_000))
+    UnixNanos::from_millis(js_sys::Date::now())
 }
 
 /// Wall-clock milliseconds, for the export policy's timers.

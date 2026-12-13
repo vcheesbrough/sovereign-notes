@@ -1,11 +1,16 @@
 package link.desync.sovereignnotes.telemetry
 
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.TimeUnit
 
 class OtlpHttpTransportTest {
     private val now = 1_000_000L
@@ -83,5 +88,110 @@ class OtlpHttpTransportTest {
             ExportOutcome.Retryable(null),
             transport("token", null).send("http://127.0.0.1:9", Signal.Traces, "{}"),
         )
+    }
+
+    // otlp-collector-oidc #698 shifts a request's timestamps by its receive
+    // time less this header, so it must be the device's clock in Unix
+    // nanoseconds — the unit the spans are stamped in — on every export.
+    @Test
+    fun anExportStatesTheDeviceClockInUnixNanoseconds() {
+        MockWebServer().use { ingest ->
+            ingest.start()
+            ingest.enqueue(MockResponse(code = 200))
+            val before = System.currentTimeMillis()
+            val outcome =
+                OtlpHttpTransport(serverBaseUrl = "http://127.0.0.1:9", accessToken = { "token" })
+                    .send(ingest.url("/").toString(), Signal.Traces, "{}")
+            val after = System.currentTimeMillis()
+
+            assertEquals(ExportOutcome.Accepted, outcome)
+            val header = ingest.takeRequest(5, TimeUnit.SECONDS)!!.headers[CLIENT_TIME_HEADER].orEmpty()
+            assertTrue("decimal digits only: '$header'", header.matches(Regex("[1-9][0-9]*")))
+            val nanos = header.toLong()
+            assertTrue("not before the send, in nanoseconds", nanos >= before * NANOS_PER_MILLI)
+            assertTrue("not after the send, in nanoseconds", nanos < (after + 1) * NANOS_PER_MILLI)
+        }
+    }
+
+    // A retry states the time it is sent at, not the first attempt's: a stale
+    // value would shift the batch by however long it waited.
+    @Test
+    fun eachAttemptStatesItsOwnTime() {
+        MockWebServer().use { ingest ->
+            ingest.start()
+            ingest.enqueue(MockResponse(code = 503))
+            ingest.enqueue(MockResponse(code = 200))
+            var clock = 1_700_000_000_000_000_000L
+            val transport =
+                OtlpHttpTransport(
+                    serverBaseUrl = "http://127.0.0.1:9",
+                    accessToken = { "token" },
+                    clientTimeUnixNanos = { clock },
+                )
+            val endpoint = ingest.url("/").toString()
+
+            assertEquals(ExportOutcome.Retryable(503), transport.send(endpoint, Signal.Logs, "{}"))
+            clock += 2_000_000_000L
+            assertEquals(ExportOutcome.Accepted, transport.send(endpoint, Signal.Logs, "{}"))
+
+            val first = ingest.takeRequest(5, TimeUnit.SECONDS)!!
+            val retry = ingest.takeRequest(5, TimeUnit.SECONDS)!!
+            assertEquals("1700000000000000000", first.headers[CLIENT_TIME_HEADER])
+            assertEquals("1700000002000000000", retry.headers[CLIENT_TIME_HEADER])
+        }
+    }
+
+    // Stamped per network attempt, so one OkHttp repeats on its own (a dead
+    // pooled connection) is read afresh too, and a value already on the
+    // request is replaced rather than sent twice.
+    @Test
+    fun theInterceptorReadsTheClockPerAttemptAndReplacesAnyEarlierValue() {
+        MockWebServer().use { ingest ->
+            ingest.start()
+            ingest.enqueue(MockResponse(code = 200))
+            ingest.enqueue(MockResponse(code = 200))
+            var clock = 5L
+            val http =
+                OkHttpClient
+                    .Builder()
+                    .addNetworkInterceptor(ClientTimeInterceptor { clock++ })
+                    .build()
+            repeat(2) {
+                http
+                    .newCall(
+                        Request
+                            .Builder()
+                            .url(ingest.url("/v1/traces"))
+                            .header(CLIENT_TIME_HEADER, "1")
+                            .build(),
+                    ).execute()
+                    .close()
+            }
+
+            val first = ingest.takeRequest(5, TimeUnit.SECONDS)!!
+            val second = ingest.takeRequest(5, TimeUnit.SECONDS)!!
+            assertEquals(listOf("5"), first.headers.values(CLIENT_TIME_HEADER))
+            assertEquals(listOf("6"), second.headers.values(CLIENT_TIME_HEADER))
+        }
+    }
+
+    // The header is the ingest's business: the config fetch goes to the app's
+    // own server, which has no use for it.
+    @Test
+    fun theConfigFetchDoesNotStateTheClock() {
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse(code = 204))
+            OtlpHttpTransport(
+                serverBaseUrl = server.url("/").toString(),
+                accessToken = { "token" },
+            ).fetchConfig()
+            val first = server.takeRequest(5, TimeUnit.SECONDS)!!
+            assertNull(first.headers[CLIENT_TIME_HEADER])
+        }
+    }
+
+    private companion object {
+        const val NANOS_PER_MILLI = 1_000_000L
     }
 }
